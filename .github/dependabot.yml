@@ -82,3 +82,8 @@ updates:
       - "dependencies"
       - "automerge"
       - "docker"
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: daily

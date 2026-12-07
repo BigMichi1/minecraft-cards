@@ -138,9 +138,9 @@ function run(
   ctx: MissingContext
 ): StatusReply {
   const collection = readCollection(interaction);
-  if (!collection) return { content: UNKNOWN_COLLECTION, embeds: [] };
+  if (!collection) return { content: UNKNOWN_COLLECTION, embeds: [], components: [] };
   if (sub === 'status') return status(interaction.user.id, collection, Date.now(), ctx);
-  return { content: runListChange(interaction, collection, sub), embeds: [] };
+  return { content: runListChange(interaction, collection, sub), embeds: [], components: [] };
 }
 
 function runListChange(

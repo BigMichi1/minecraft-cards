@@ -1,5 +1,6 @@
 import { shopsOf } from '../collections/index';
-import { EmbedBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
+import { COLLECTION_IDS, type CollectionId } from '../collections/ids';
 import type { CardId } from '../cards/cardId';
 import type { RunSummary } from '../check/runner';
 import { shopEntry } from '../database/runManager';
@@ -29,14 +30,78 @@ export interface StatusInput extends CellContext {
   lastSuccess: Partial<Record<ShopId, number | null>>;
   /** Catalog names of the cards that have one. */
   names: Map<CardId, string>;
+  /** The page asked for, from 1 (default 1); a page past the end shows the last page. */
+  page?: number;
+  /** Cards per page (default PAGE_SIZE); tests raise it to reach the per-page character cut. */
+  pageSize?: number;
 }
 
 export { needsLastSuccess };
 
-/** What `/missing status` replies: the message text and at most one embed with the links. */
+/**
+ * What `/missing status` replies: the message text, at most one embed with the links, and the
+ * ◀ ▶ row (empty when everything fits on one page).
+ */
 export interface StatusReply {
   content: string;
   embeds: EmbedBuilder[];
+  components: ActionRowBuilder<ButtonBuilder>[];
+}
+
+/** Cards per `/missing status` page. */
+export const PAGE_SIZE = 10;
+/** The custom id carries at most this many digits of the page. */
+const MAX_PAGE_DIGITS = 4;
+const PREFIX = 'missing-status:';
+
+/** What a paging button opens: one page of one collection's status. */
+export interface StatusButton {
+  readonly collection: CollectionId;
+  readonly page: number;
+}
+
+/** Collection ids are slugs (checked in `collections/ids.test.ts`): no regex syntax, no `:`. */
+const CUSTOM_ID = new RegExp(
+  `^${PREFIX}(${COLLECTION_IDS.join('|')}):([1-9]\\d{0,${MAX_PAGE_DIGITS - 1}})$`
+);
+
+/**
+ * The custom id of a paging button: `missing-status:<collection>:<page>`. A page
+ * parseStatusCustomId would refuse (not a whole number from 1 to 9999) throws, rather than build
+ * a dead button.
+ */
+export function statusCustomId({ collection, page }: StatusButton): string {
+  if (!Number.isInteger(page) || page < 1 || page >= 10 ** MAX_PAGE_DIGITS) {
+    throw new RangeError(`/missing status: page ${page} does not fit a button`);
+  }
+  return `${PREFIX}${collection}:${page}`;
+}
+
+/**
+ * The collection and page of a paging button, or null for anything this bot did not build: the
+ * custom id comes back from Discord, so it is matched exactly (a registered collection, page
+ * 1-9999).
+ */
+export function parseStatusCustomId(customId: string): StatusButton | null {
+  const match = CUSTOM_ID.exec(customId);
+  if (!match) return null;
+  return { collection: match[1] as CollectionId, page: Number(match[2]) };
+}
+
+function pagingRow(collection: CollectionId, page: number, pages: number) {
+  // At the ends the disabled button keeps a distinct id: Discord rejects duplicate custom ids.
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(statusCustomId({ collection, page: Math.max(1, page - 1) }))
+      .setLabel('◀')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page === 1),
+    new ButtonBuilder()
+      .setCustomId(statusCustomId({ collection, page: Math.min(pages, page + 1) }))
+      .setLabel('▶')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page === pages)
+  );
 }
 
 /** Discord's limit for an embed description. */
@@ -99,8 +164,8 @@ function shopLine(shop: ShopId, input: StatusInput, last: RunSummary): string {
     : `${state} · data as of <t:${seconds(success)}:R>`;
 }
 
-function headLines(input: StatusInput): string[] {
-  const count = `Your missing cards (${input.cards.length})`;
+function headLines(input: StatusInput, page: number, pages: number): string[] {
+  const count = `Your missing cards (${input.cards.length})${pages > 1 ? ` · page ${page}/${pages}` : ''}`;
   const last = input.latest.summary;
   if (!last) {
     return [
@@ -211,14 +276,17 @@ interface Row {
 }
 
 /**
- * The header row and one row per card. Each shop column is as wide as its widest cell or name;
- * the card column takes what is left of ROW_WIDTH (at least MIN_CARD_WIDTH) and longer labels
- * are shortened. Numbers run row by row, left to right, over the linked cells only.
+ * The header row and one row per card, over every page. Each shop column is as wide as its
+ * widest cell or name on any page, so columns stay put while paging; the card column takes what
+ * is left of ROW_WIDTH (at least MIN_CARD_WIDTH) and longer labels are shortened. Numbers start
+ * at 1 on each page of `pageSize` cards and run row by row, left to right, over the linked
+ * cells only.
  */
-function buildTable(input: StatusInput): { header: string; rows: Row[] } {
+function buildTable(input: StatusInput, pageSize: number): { header: string; rows: Row[] } {
   let ref = 0;
   const cellAt = shopCells(input);
-  const built = input.cards.map((card) => {
+  const built = input.cards.map((card, index) => {
+    if (index % pageSize === 0) ref = 0;
     const label = cardLabel(card, input);
     const links: string[] = [];
     const markers = new Set<Marker>();
@@ -262,7 +330,7 @@ function legendLine(rows: Row[]): string | null {
   return `Legend: ${present.map((m) => m.legend).join(' · ')}`;
 }
 
-/** The message with the first `keep` rows; the legend covers only the rows shown. */
+/** The message with the first `keep` of the page's rows; the legend covers only the rows shown. */
 function render(head: string[], header: string, rows: Row[], keep: number): string {
   const kept = rows.slice(0, keep);
   const lines = [...head, ''];
@@ -291,16 +359,18 @@ export function linkList(lines: string[], limit: number = EMBED_DESCRIPTION_LIMI
 }
 
 /**
- * The `/missing status` reply: the latest check per shop, then a code-block table of the missing
- * cards (rows) by the shops the collection lists (columns, `shopsOf`), a legend of the markers shown, and an embed whose description
- * links every numbered in-stock cell. Whole rows are kept while the message fits Discord's 2000
- * characters, the rest counted as "… and K more cards" after the block; links of rows left out
- * are dropped, and links over 4096 characters are counted as "… and N more links". There is no
- * hard cut: the head is a few lines with every error cut to MAX_ERROR (well under the limit), so
- * at worst every row is counted.
+ * One `/missing status` page: the latest check per shop, then a code-block table of up to
+ * PAGE_SIZE missing cards (rows) by the shops the collection lists (columns, `shopsOf`), a legend
+ * of the markers shown, and an embed whose description links every numbered in-stock cell of the
+ * page. With more than one page the title says `page x/y` and ◀ ▶ buttons page through it. As a
+ * safety net, whole rows are kept while the page fits Discord's 2000 characters, the rest counted
+ * as "… and K more cards" after the block (not reached with 10 rows of realistic width); links of
+ * rows left out are dropped, and links over 4096 characters are counted as "… and N more links".
+ * There is no hard cut: the head is a few lines with every error cut to MAX_ERROR (well under
+ * the limit), so at worst every row of the page is counted.
  */
 export function buildStatusReply(input: StatusInput): StatusReply {
-  if (input.cards.length === 0) return { content: EMPTY_LIST, embeds: [] };
+  if (input.cards.length === 0) return { content: EMPTY_LIST, embeds: [], components: [] };
   for (const shop of shopsOf(input.collection)) {
     if (
       needsLastSuccess(input.latest.summary, input.collection, shop, input.enabledShops) &&
@@ -310,8 +380,13 @@ export function buildStatusReply(input: StatusInput): StatusReply {
       throw new Error(`/missing status: last success of ${shop} was not looked up`);
     }
   }
-  const head = headLines(input);
-  const { header, rows } = buildTable(input);
+  const pageSize = input.pageSize ?? PAGE_SIZE;
+  const pages = Math.ceil(input.cards.length / pageSize);
+  const page = Math.min(Math.max(1, input.page ?? 1), pages);
+  const head = headLines(input, page, pages);
+  const table = buildTable(input, pageSize);
+  const header = table.header;
+  const rows = table.rows.slice((page - 1) * pageSize, page * pageSize);
   let keep = rows.length;
   let content = render(head, header, rows, keep);
   while (keep > 0 && content.length > DISCORD_MESSAGE_LIMIT) {
@@ -320,5 +395,6 @@ export function buildStatusReply(input: StatusInput): StatusReply {
   }
   const links = rows.slice(0, keep).flatMap((r) => r.links);
   const embeds = links.length > 0 ? [new EmbedBuilder().setDescription(linkList(links))] : [];
-  return { content, embeds };
+  const components = pages > 1 ? [pagingRow(input.collection, page, pages)] : [];
+  return { content, embeds, components };
 }

@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import logger from '../utils/logger';
 import type { CardId } from '../cards/cardId';
 import type { RunSummary } from '../check/runner';
 import type { StoredListing } from '../database/listingManager';
@@ -1158,7 +1159,21 @@ describe('paging', () => {
   test('the character cut on a later page counts within that page', () => {
     const cards = many(228);
     const listings = cards.map((c) => listing('blue-ocean', [c], { matchStatus: 'pending' }));
-    const reply = buildStatusReply(input({ cards, listings, names: new Map(), page: 2 }), 100);
+    const warn = spyOn(logger, 'warn').mockImplementation(() => logger);
+    let reply: StatusReply;
+    try {
+      reply = buildStatusReply(input({ cards, listings, names: new Map(), page: 2 }), 100);
+      const shownRows = tableLines(reply).length - 1;
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
+        `[MISSING STATUS] page 2 of lego-minecraft-3 cut ${100 - shownRows} rows to fit 2000 characters`,
+      ]);
+      warn.mockClear();
+      // A page that fits logs nothing.
+      buildStatusReply(input({ cards, listings, names: new Map(), page: 2 }));
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
     expect(reply.content.length).toBeLessThanOrEqual(DISCORD_MESSAGE_LIMIT);
     const rows = tableLines(reply).slice(1);
     expect(rows[0]).toStartWith('#101 ');

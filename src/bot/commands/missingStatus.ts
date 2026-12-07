@@ -22,7 +22,10 @@ import logger from '../utils/logger';
 import { STATUS_PREFIX } from '../interactions/buttonIds';
 import { fitsButtonPage, MAX_PAGE_DIGITS, pagingRow } from './paging';
 
-/** Everything `/missing status` shows; gathered by the command, formatted here without I/O. */
+/**
+ * Everything `/missing status` shows; gathered by the command, formatted here without reads (the
+ * formatter only logs a page the 2000-character cut shortened).
+ */
 export interface StatusInput extends CellContext {
   /** The user's missing cards, in display order. */
   cards: CardId[];
@@ -335,8 +338,8 @@ function render(head: string[], header: string, rows: Row[], keep: number): stri
  * Whole link lines while they fit `limit` (an embed description); the rest counted as "… and N
  * more links". That cut is reached in practice: a line is up to about 600 characters (a URL of
  * up to 512 after `validUrl`, a label of up to MAX_LINK_LABEL), and the up to PAGE_SIZE × shops
- * numbered cells of one page (about 40) easily exceed 4096. The count alone is returned only when not even
- * the first line fits, which cannot happen at 4096 for the same reason.
+ * numbered cells of one page (about 40) easily exceed 4096. The count alone is returned only when
+ * not even the first line fits, which cannot happen at 4096 for the same reason.
  */
 export function linkList(lines: string[], limit: number = EMBED_DESCRIPTION_LIMIT): string {
   const full = lines.join('\n');

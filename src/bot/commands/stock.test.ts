@@ -275,9 +275,11 @@ describe('/stock', () => {
       expect(replies[0]!.embeds![0]!.toJSON().description).toBe(
         'Could not load the stock table. Please try again later.'
       );
-      expect(log.mock.calls.some((c: unknown[]) => String(c[1]).includes('stock:2:all'))).toBe(
-        true
-      );
+      expect(
+        log.mock.calls.some((c: unknown[]) =>
+          String(c[1]).includes('[STOCK BUTTON] "stock:2:all" failed')
+        )
+      ).toBe(true);
     });
   });
 });

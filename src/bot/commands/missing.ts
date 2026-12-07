@@ -102,7 +102,10 @@ export interface MissingContext {
 
 const STATUS_ERROR = 'Could not load your stock status. Please try again later.';
 
-/** Gather what one `/missing status` page shows (all reads) and format it. */
+/**
+ * Gather what `/missing status` shows (all reads, over the whole list: column widths span every
+ * page) and format page `page`.
+ */
 function status(
   userId: string,
   collection: CollectionId,
@@ -140,7 +143,7 @@ function status(
   });
 }
 
-/** The reply of `/missing <sub>`: text, plus the link embed for `status`. */
+/** The reply of `/missing <sub>`: text, plus for `status` the link embed and the paging row. */
 function run(
   interaction: ChatInputCommandInteraction,
   sub: string,
@@ -222,7 +225,9 @@ export async function handleStatusButton(
     if (!parsed) {
       logger.warn(`[MISSING BUTTON] invalid custom id ${JSON.stringify(interaction.customId)}`);
       await interaction.reply({
-        content: 'This button is not valid or out of date; run /missing status again.',
+        // A button from before the list shrank still parses (its page is clamped), so only an
+        // id this bot did not build gets here.
+        content: 'This button is not valid; run /missing status again.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -231,7 +236,7 @@ export async function handleStatusButton(
       status(interaction.user.id, parsed.collection, parsed.page, Date.now(), ctx)
     );
   } catch (error) {
-    logError(`[MISSING BUTTON] ${interaction.customId} failed`, error);
+    logError(`[MISSING BUTTON] ${JSON.stringify(interaction.customId)} failed`, error);
     await replyWithError(interaction, 'Error', STATUS_ERROR);
   }
 }

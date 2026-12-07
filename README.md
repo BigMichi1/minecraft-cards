@@ -41,8 +41,8 @@ or did not run), then a table with one row per missing card and one column per s
   by row, left to right, from `[1]` on each page). An embed under the message links each
   reference of the page to its listing: `[1] [#140 Wither · blue-ocean · 0,80 €](url)`.
 - Links over the 4096 characters of the embed are counted as "… and N more links"; a page over
-  Discord's 2000 characters (not reached with 10 rows in practice) keeps whole rows and counts
-  the rest as "… and N more cards".
+  Discord's 2000 characters (not reached with 10 rows in practice) keeps whole rows and says how
+  many cards did not fit on it (they are on no other page; the bot logs a warning).
 
 ## Documentation
 

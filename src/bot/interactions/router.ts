@@ -4,6 +4,8 @@ import {
   KEEP_PREFIX,
   REMOVE_PREFIX,
   RIGHT_PREFIX,
+  STATUS_PREFIX,
+  STOCK_PREFIX,
 } from './buttonIds';
 
 /** customId prefix to handler route; the route union is read from this table. */
@@ -18,9 +20,9 @@ const BUTTON_PREFIXES = [
   [REMOVE_PREFIX, 'catalog-remove'],
   [KEEP_PREFIX, 'catalog-remove'],
   // The /stock paging buttons; handleStockButton validates the rest of the id.
-  ['stock:', 'stock'],
+  [STOCK_PREFIX, 'stock'],
   // The /missing status paging buttons; handleStatusButton validates the rest of the id.
-  ['missing-status:', 'missing-status'],
+  [STATUS_PREFIX, 'missing-status'],
 ] as const;
 
 /** Which handler a button belongs to, by its customId prefix. */

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { buttonRoute, dispatchButton, isReportModal, type ButtonRoute } from './router';
+import { statusCustomId } from '../commands/missingStatus';
+import { stockCustomId } from '../commands/stockPage';
 
 describe('buttonRoute', () => {
   test.each<[string, ButtonRoute]>([
@@ -32,6 +34,17 @@ describe('buttonRoute', () => {
     '',
   ])('ignores %p', (customId) => {
     expect(buttonRoute(customId)).toBeNull();
+  });
+});
+
+describe('the paging buttons the commands build', () => {
+  test('route to their handlers', () => {
+    expect(buttonRoute(statusCustomId({ collection: 'turbo-attax-2026', page: 3 }))).toBe(
+      'missing-status'
+    );
+    expect(
+      buttonRoute(stockCustomId({ collection: 'turbo-attax-2026', page: 3, filter: 'all' }))
+    ).toBe('stock');
   });
 });
 

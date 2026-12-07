@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import type { ActionRowBuilder, ButtonBuilder } from 'discord.js';
 import type { CardId } from '../cards/cardId';
 import { notLoadedText, shopsOf } from '../collections/index';
 import { COLLECTION_IDS, LEGACY_COLLECTION, type CollectionId } from '../collections/ids';
@@ -8,6 +8,8 @@ import { LAST_SUCCESS_WINDOW_MS } from '../database/runManager';
 import { SHOP_NAMES } from '../notify/messages';
 import type { ShopId } from '../shops/types';
 import { DISCORD_MESSAGE_LIMIT } from '../utils/messageLimit';
+import { STOCK_PREFIX } from '../interactions/buttonIds';
+import { fitsButtonPage, MAX_PAGE_DIGITS, pagingRow } from './paging';
 import { needsLastSuccess, shopCells, type CellContext, type ShopCell } from './shopCell';
 
 export const STOCK_FILTERS = ['all', 'missing', 'in-stock'] as const;
@@ -63,8 +65,6 @@ const legend = (collection: CollectionId) => [
 const GAP = '  ';
 const FENCE = '```';
 const WINDOW_DAYS = LAST_SUCCESS_WINDOW_MS / (24 * 60 * 60 * 1000);
-/** The custom id carries at most this many digits of the page. */
-const MAX_PAGE_DIGITS = 4;
 
 const FILTER_LABEL: Record<StockFilter, string> = {
   all: 'all cards',
@@ -84,7 +84,7 @@ function emptyText(input: StockInput): string {
 
 /** Collection ids are slugs (checked in `collections/ids.test.ts`): no regex syntax, no `:`. */
 const CUSTOM_ID = new RegExp(
-  `^stock:(?:(${COLLECTION_IDS.join('|')}):)?([1-9]\\d{0,${MAX_PAGE_DIGITS - 1}}):(${STOCK_FILTERS.join('|')})$`
+  `^${STOCK_PREFIX}(?:(${COLLECTION_IDS.join('|')}):)?([1-9]\\d{0,${MAX_PAGE_DIGITS - 1}}):(${STOCK_FILTERS.join('|')})$`
 );
 
 /** What a paging button opens: one page of one filter of one collection. */
@@ -99,10 +99,10 @@ export interface StockButton {
  * would refuse (not a whole number from 1 to 9999) throws, rather than build a dead button.
  */
 export function stockCustomId({ collection, page, filter }: StockButton): string {
-  if (!Number.isInteger(page) || page < 1 || page >= 10 ** MAX_PAGE_DIGITS) {
+  if (!fitsButtonPage(page)) {
     throw new RangeError(`/stock: page ${page} does not fit a button`);
   }
-  return `stock:${collection}:${page}:${filter}`;
+  return `${STOCK_PREFIX}${collection}:${page}:${filter}`;
 }
 
 /**
@@ -182,22 +182,6 @@ function statusLines(input: StockInput): string[] {
   return lines;
 }
 
-function pagingRow(collection: CollectionId, page: number, pages: number, filter: StockFilter) {
-  // At the ends the disabled button keeps a distinct id: Discord rejects duplicate custom ids.
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(stockCustomId({ collection, page: Math.max(1, page - 1), filter }))
-      .setLabel('◀')
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(page === 1),
-    new ButtonBuilder()
-      .setCustomId(stockCustomId({ collection, page: Math.min(pages, page + 1), filter }))
-      .setLabel('▶')
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(page === pages)
-  );
-}
-
 /**
  * One `/stock` page: a title with the filter and `page x/y`, the last check per shop the
  * collection lists (`shopsOf`), a code block with a row per card and a column per such shop
@@ -258,6 +242,16 @@ export function buildStockPage(input: StockInput): StockPage {
     .map((r) => line([r.card, ...r.cells]));
   return {
     content: render(`${page}/${pages}`, body),
-    components: pages > 1 ? [pagingRow(input.collection, page, pages, input.filter)] : [],
+    components:
+      pages > 1
+        ? [
+            pagingRow(
+              (to) =>
+                stockCustomId({ collection: input.collection, page: to, filter: input.filter }),
+              page,
+              pages
+            ),
+          ]
+        : [],
   };
 }

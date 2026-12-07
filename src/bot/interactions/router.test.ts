@@ -11,6 +11,7 @@ describe('buttonRoute', () => {
     ['catalog-keep:abc', 'catalog-remove'],
     ['stock:2:all', 'stock'],
     ['stock:anything', 'stock'],
+    ['missing-status:lego-minecraft-3:2', 'missing-status'],
     ['right:5', 'right'],
     ['admin-confirm:5:12', 'admin-confirm'],
     ['admin-dismiss:5', 'admin-dismiss'],
@@ -24,6 +25,8 @@ describe('buttonRoute', () => {
     'report-modal:1:other',
     'catalog:abc',
     'stocks:1:all',
+    'missing-statusx:1',
+    'missing:1',
     'rights:1',
     'admin-confirmx:1',
     '',
@@ -57,12 +60,14 @@ describe('dispatchButton', () => {
         'admin-dismiss': h('admin-dismiss'),
         catalog: h('catalog'),
         stock: h('stock'),
+        'missing-status': h('missing-status'),
       },
     };
   }
 
   test.each<[string, ButtonRoute]>([
     ['stock:2:all', 'stock'],
+    ['missing-status:lego-minecraft-3:2', 'missing-status'],
     ['report:12', 'report'],
     ['report-reason:12:wrong_number', 'report-reason'],
     ['catalog-save:abc', 'catalog'],

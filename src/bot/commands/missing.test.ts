@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { EnabledShops } from './shopCell';
 import { MessageFlags } from 'discord.js';
-import type { ChatInputCommandInteraction } from 'discord.js';
+import type { ButtonInteraction, ChatInputCommandInteraction } from 'discord.js';
 import { db, initializeDatabase } from '../database/db';
 import { cards, listingCards, listings, runs, users, wantedCards } from '../database/schema/index';
 import { listingManager } from '../database/listingManager';
@@ -11,10 +11,17 @@ import { cid, ids } from '../../test/cardIds';
 import { setCatalogCards } from '../../test/catalog';
 import { catalogManager } from '../database/catalogManager';
 import logger from '../utils/logger';
-import { execute as executeWith, data } from './missing';
+import { execute as executeWith, data, handleStatusButton } from './missing';
 import { UNKNOWN_COLLECTION } from './collectionOption';
 
-let replies: Array<{ content?: string; flags?: unknown; embeds?: unknown[] }> = [];
+type Payload = {
+  content?: string;
+  flags?: unknown;
+  embeds?: unknown[];
+  components?: { toJSON(): { components: { custom_id: string; disabled?: boolean }[] } }[];
+};
+let replies: Payload[] = [];
+let updates: Payload[] = [];
 
 const ALL_SHOPS: { enabledShops: EnabledShops } = {
   enabledShops: new Map([['lego-minecraft-3', ['sammel-ente', 'blue-ocean', 'ebay']]]),
@@ -38,11 +45,34 @@ function fakeInteraction(
       getSubcommand: () => sub,
       getString: (name: string) => (name === 'collection' ? collection : (list ?? null)),
     },
-    reply: async (payload: { content?: string; flags?: unknown; embeds?: unknown[] }) => {
+    reply: async (payload: Payload) => {
       replies.push(payload);
     },
   } as unknown as ChatInputCommandInteraction;
 }
+
+const CTX = { enabledShops: new Map([['lego-minecraft-3', ['sammel-ente', 'blue-ocean']]]) } as {
+  enabledShops: EnabledShops;
+};
+
+function button(userId: string, customId: string) {
+  return {
+    user: { id: userId },
+    customId,
+    deferred: false,
+    replied: false,
+    isChatInputCommand: () => false,
+    reply: async (p: Payload) => {
+      replies.push(p);
+    },
+    update: async (p: Payload) => {
+      updates.push(p);
+    },
+  } as unknown as ButtonInteraction;
+}
+
+const buttonIds = (p: Payload) =>
+  (p.components ?? []).flatMap((r) => r.toJSON().components.map((c) => c.custom_id));
 
 const lastReply = () => replies[replies.length - 1]!;
 
@@ -53,6 +83,7 @@ describe('/missing', () => {
 
   beforeEach(() => {
     replies = [];
+    updates = [];
     db.delete(listingCards).run();
     db.delete(listings).run();
     db.delete(runs).run();
@@ -392,5 +423,79 @@ describe('/missing', () => {
       read.mockRestore();
       log.mockRestore();
     }
+  });
+
+  describe('status paging', () => {
+    test('a list of 11 cards replies with page 1 and ◀ ▶ buttons', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      await execute(fakeInteraction('u1', 'status'));
+      expect(lastReply().content!.split('\n')[0]).toStartWith('Your missing cards (11) · page 1/2');
+      expect(buttonIds(lastReply())).toEqual([
+        'missing-status:lego-minecraft-3:1',
+        'missing-status:lego-minecraft-3:2',
+      ]);
+    });
+
+    test('a list of up to 10 cards has no buttons', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-10'));
+      await execute(fakeInteraction('u1', 'status'));
+      expect(lastReply().components).toEqual([]);
+    });
+
+    test('a ▶ click updates the message in place with the next page', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      await handleStatusButton(button('u1', 'missing-status:lego-minecraft-3:2'), CTX);
+      expect(updates).toHaveLength(1);
+      expect(updates[0]!.content!.split('\n')[0]).toStartWith('Your missing cards (11) · page 2/2');
+      expect(updates[0]!.content).toMatch(/\n#11 /);
+      expect(buttonIds(updates[0]!)).toEqual([
+        'missing-status:lego-minecraft-3:1',
+        'missing-status:lego-minecraft-3:2',
+      ]);
+    });
+
+    test('a click pages the list of the user who clicks', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      await execute(fakeInteraction('u2', 'set', '12'));
+      await handleStatusButton(button('u2', 'missing-status:lego-minecraft-3:2'), CTX);
+      expect(updates[0]!.content!.split('\n')[0]).toStartWith('Your missing cards (1)');
+      expect(updates[0]!.components).toEqual([]);
+    });
+
+    test('an invalid custom id is refused without reading or updating anything', async () => {
+      const read = spyOn(runManager, 'latestReadable');
+      const log = spyOn(logger, 'log').mockImplementation(() => logger);
+      try {
+        await handleStatusButton(button('u1', 'missing-status:lego-minecraft-9:2'), CTX);
+        expect(updates).toEqual([]);
+        expect(read).not.toHaveBeenCalled();
+        expect(lastReply()).toEqual({
+          content: 'This button is not valid or out of date; run /missing status again.',
+          flags: MessageFlags.Ephemeral,
+        });
+      } finally {
+        read.mockRestore();
+        log.mockRestore();
+      }
+    });
+
+    test('a click whose read fails gets the status error reply and logs', async () => {
+      const read = spyOn(runManager, 'latestReadable').mockImplementation(() => {
+        throw new Error('db locked');
+      });
+      const log = spyOn(logger, 'log').mockImplementation(() => logger);
+      try {
+        await handleStatusButton(button('u1', 'missing-status:lego-minecraft-3:1'), CTX);
+        expect(updates).toEqual([]);
+        const embed = (lastReply().embeds![0] as { toJSON(): { description?: string } }).toJSON();
+        expect(embed.description).toBe('Could not load your stock status. Please try again later.');
+        expect(
+          log.mock.calls.some((c) => String(c[1]).includes('missing-status:lego-minecraft-3:1'))
+        ).toBe(true);
+      } finally {
+        read.mockRestore();
+        log.mockRestore();
+      }
+    });
   });
 });

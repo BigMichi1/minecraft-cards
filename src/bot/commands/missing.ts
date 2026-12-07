@@ -1,6 +1,6 @@
 import { shopsOf } from '../collections/index';
 import { MessageFlags, SlashCommandBuilder } from 'discord.js';
-import type { ChatInputCommandInteraction } from 'discord.js';
+import type { ButtonInteraction, ChatInputCommandInteraction } from 'discord.js';
 import { formatCardList } from '../cards/cardId';
 import { catalogManager } from '../database/catalogManager';
 import { listingManager } from '../database/listingManager';
@@ -15,11 +15,16 @@ import {
   readCollection,
   UNKNOWN_COLLECTION,
 } from './collectionOption';
-import { buildStatusReply, needsLastSuccess, type StatusReply } from './missingStatus';
+import {
+  buildStatusReply,
+  needsLastSuccess,
+  parseStatusCustomId,
+  type StatusReply,
+} from './missingStatus';
 import { enabledFor, type EnabledShops } from './shopCell';
 import { joinWithinLimit } from '../utils/messageLimit';
 import { replyWithError } from '../utils/interactionReply';
-import { logError } from '../utils/logger';
+import logger, { logError } from '../utils/logger';
 
 const LIST_OPTION_MAX_LENGTH = 6000;
 
@@ -95,10 +100,13 @@ export interface MissingContext {
   enabledShops: EnabledShops;
 }
 
-/** Gather what `/missing status` shows (all reads) and format it. */
+const STATUS_ERROR = 'Could not load your stock status. Please try again later.';
+
+/** Gather what one `/missing status` page shows (all reads) and format it. */
 function status(
   userId: string,
   collection: CollectionId,
+  page: number,
   now: number,
   ctx: MissingContext
 ): StatusReply {
@@ -128,6 +136,7 @@ function status(
     listings: listingManager.listingsForCards(collection, cards),
     names,
     now,
+    page,
   });
 }
 
@@ -139,7 +148,7 @@ function run(
 ): StatusReply {
   const collection = readCollection(interaction);
   if (!collection) return { content: UNKNOWN_COLLECTION, embeds: [], components: [] };
-  if (sub === 'status') return status(interaction.user.id, collection, Date.now(), ctx);
+  if (sub === 'status') return status(interaction.user.id, collection, 1, Date.now(), ctx);
   return { content: runListChange(interaction, collection, sub), embeds: [], components: [] };
 }
 
@@ -187,16 +196,42 @@ export async function execute(
   let sub: string | undefined;
   try {
     sub = interaction.options.getSubcommand();
-    const { content, embeds } = run(interaction, sub, ctx);
-    await interaction.reply({ content, embeds, flags: MessageFlags.Ephemeral });
+    const { content, embeds, components } = run(interaction, sub, ctx);
+    await interaction.reply({ content, embeds, components, flags: MessageFlags.Ephemeral });
   } catch (error) {
     logError(`[MISSING COMMAND] /missing ${sub ?? '(no subcommand)'} failed`, error);
     await replyWithError(
       interaction,
       'Error',
-      sub === 'status'
-        ? 'Could not load your stock status. Please try again later.'
-        : 'Something went wrong while updating your list.'
+      sub === 'status' ? STATUS_ERROR : 'Something went wrong while updating your list.'
     );
+  }
+}
+
+/**
+ * A ◀ ▶ click under `/missing status`: re-read the clicking user's list and replace the page in
+ * place. The custom id comes back from Discord, so one this bot did not build is refused before
+ * anything is read.
+ */
+export async function handleStatusButton(
+  interaction: ButtonInteraction,
+  ctx: MissingContext
+): Promise<void> {
+  try {
+    const parsed = parseStatusCustomId(interaction.customId);
+    if (!parsed) {
+      logger.warn(`[MISSING BUTTON] invalid custom id ${JSON.stringify(interaction.customId)}`);
+      await interaction.reply({
+        content: 'This button is not valid or out of date; run /missing status again.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.update(
+      status(interaction.user.id, parsed.collection, parsed.page, Date.now(), ctx)
+    );
+  } catch (error) {
+    logError(`[MISSING BUTTON] ${interaction.customId} failed`, error);
+    await replyWithError(interaction, 'Error', STATUS_ERROR);
   }
 }

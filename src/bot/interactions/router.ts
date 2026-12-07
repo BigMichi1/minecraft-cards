@@ -19,6 +19,8 @@ const BUTTON_PREFIXES = [
   [KEEP_PREFIX, 'catalog-remove'],
   // The /stock paging buttons; handleStockButton validates the rest of the id.
   ['stock:', 'stock'],
+  // The /missing status paging buttons; handleStatusButton validates the rest of the id.
+  ['missing-status:', 'missing-status'],
 ] as const;
 
 /** Which handler a button belongs to, by its customId prefix. */

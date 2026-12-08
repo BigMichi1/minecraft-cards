@@ -15,6 +15,10 @@ export { imageFingerprint, type ImageFingerprint };
 export const MAX_CUSTOM_ID = 100;
 
 export const RIGHT_PREFIX = 'right:';
+/** The /stock paging buttons (built and read in `commands/stockPage.ts`). */
+export const STOCK_PREFIX = 'stock:';
+/** The /missing status paging buttons (built and read in `commands/missingStatus.ts`). */
+export const STATUS_PREFIX = 'missing-status:';
 export const CONFIRM_PREFIX = 'admin-confirm:';
 export const DISMISS_PREFIX = 'admin-dismiss:';
 export const REMOVE_PREFIX = 'catalog-remove:';

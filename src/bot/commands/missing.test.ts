@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { EnabledShops } from './shopCell';
 import { MessageFlags } from 'discord.js';
-import type { ChatInputCommandInteraction } from 'discord.js';
+import type { ButtonInteraction, ChatInputCommandInteraction } from 'discord.js';
 import { db, initializeDatabase } from '../database/db';
 import { cards, listingCards, listings, runs, users, wantedCards } from '../database/schema/index';
 import { listingManager } from '../database/listingManager';
@@ -11,10 +11,17 @@ import { cid, ids } from '../../test/cardIds';
 import { setCatalogCards } from '../../test/catalog';
 import { catalogManager } from '../database/catalogManager';
 import logger from '../utils/logger';
-import { execute as executeWith, data } from './missing';
+import { execute as executeWith, data, handleStatusButton } from './missing';
 import { UNKNOWN_COLLECTION } from './collectionOption';
 
-let replies: Array<{ content?: string; flags?: unknown; embeds?: unknown[] }> = [];
+type Payload = {
+  content?: string;
+  flags?: unknown;
+  embeds?: unknown[];
+  components?: { toJSON(): { components: { custom_id: string; disabled?: boolean }[] } }[];
+};
+let replies: Payload[] = [];
+let updates: Payload[] = [];
 
 const ALL_SHOPS: { enabledShops: EnabledShops } = {
   enabledShops: new Map([['lego-minecraft-3', ['sammel-ente', 'blue-ocean', 'ebay']]]),
@@ -38,11 +45,34 @@ function fakeInteraction(
       getSubcommand: () => sub,
       getString: (name: string) => (name === 'collection' ? collection : (list ?? null)),
     },
-    reply: async (payload: { content?: string; flags?: unknown; embeds?: unknown[] }) => {
+    reply: async (payload: Payload) => {
       replies.push(payload);
     },
   } as unknown as ChatInputCommandInteraction;
 }
+
+const CTX = { enabledShops: new Map([['lego-minecraft-3', ['sammel-ente', 'blue-ocean']]]) } as {
+  enabledShops: EnabledShops;
+};
+
+function button(userId: string, customId: string) {
+  return {
+    user: { id: userId },
+    customId,
+    deferred: false,
+    replied: false,
+    isChatInputCommand: () => false,
+    reply: async (p: Payload) => {
+      replies.push(p);
+    },
+    update: async (p: Payload) => {
+      updates.push(p);
+    },
+  } as unknown as ButtonInteraction;
+}
+
+const buttonIds = (p: Payload) =>
+  (p.components ?? []).flatMap((r) => r.toJSON().components.map((c) => c.custom_id));
 
 const lastReply = () => replies[replies.length - 1]!;
 
@@ -53,6 +83,7 @@ describe('/missing', () => {
 
   beforeEach(() => {
     replies = [];
+    updates = [];
     db.delete(listingCards).run();
     db.delete(listings).run();
     db.delete(runs).run();
@@ -392,5 +423,146 @@ describe('/missing', () => {
       read.mockRestore();
       log.mockRestore();
     }
+  });
+
+  describe('status paging', () => {
+    test('a list of 11 cards replies with page 1 and ◀ ▶ buttons', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      await execute(fakeInteraction('u1', 'status'));
+      expect(lastReply().content!.split('\n')[0]).toStartWith('Your missing cards (11) · page 1/2');
+      expect(buttonIds(lastReply())).toEqual([
+        'missing-status:lego-minecraft-3:1',
+        'missing-status:lego-minecraft-3:2',
+      ]);
+    });
+
+    test('a list of up to 10 cards has no buttons', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-10'));
+      await execute(fakeInteraction('u1', 'status'));
+      expect(lastReply().components).toEqual([]);
+    });
+
+    test('a ▶ click updates the message in place with the next page', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      await handleStatusButton(button('u1', 'missing-status:lego-minecraft-3:2'), CTX);
+      expect(updates).toHaveLength(1);
+      expect(updates[0]!.content!.split('\n')[0]).toStartWith('Your missing cards (11) · page 2/2');
+      expect(updates[0]!.content).toMatch(/\n#11 /);
+      expect(buttonIds(updates[0]!)).toEqual([
+        'missing-status:lego-minecraft-3:1',
+        'missing-status:lego-minecraft-3:2',
+      ]);
+    });
+
+    test('a click pages the list of the user who clicks', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      await execute(fakeInteraction('u2', 'set', '12'));
+      await handleStatusButton(button('u2', 'missing-status:lego-minecraft-3:2'), CTX);
+      expect(updates[0]!.content!.split('\n')[0]).toStartWith('Your missing cards (1)');
+      expect(updates[0]!.components).toEqual([]);
+    });
+
+    test('an invalid custom id is refused without reading or updating anything', async () => {
+      const read = spyOn(runManager, 'latestReadable');
+      const log = spyOn(logger, 'warn').mockImplementation(() => logger);
+      try {
+        await handleStatusButton(button('u1', 'missing-status:lego-minecraft-9:2'), CTX);
+        expect(updates).toEqual([]);
+        expect(read).not.toHaveBeenCalled();
+        expect(lastReply()).toEqual({
+          content: 'This button is not valid; run /missing status again.',
+          flags: MessageFlags.Ephemeral,
+        });
+        expect(log.mock.calls.map((c) => String(c[0]))).toEqual([
+          '[MISSING BUTTON] invalid custom id "missing-status:lego-minecraft-9:2"',
+        ]);
+      } finally {
+        read.mockRestore();
+        log.mockRestore();
+      }
+    });
+
+    test('a click after the list was emptied clears the table, the links and the buttons', async () => {
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      await execute(fakeInteraction('u1', 'clear'));
+      await handleStatusButton(button('u1', 'missing-status:lego-minecraft-3:2'), CTX);
+      expect(updates).toEqual([
+        { content: 'You have no missing cards on your list.', embeds: [], components: [] },
+      ]);
+    });
+
+    test('a click opens the collection its button names', async () => {
+      catalogManager.syncCollection(
+        'lego-minecraft-2',
+        Array.from({ length: 12 }, (_, i) => ({
+          cardId: cid(String(i + 1)),
+          name: `S2 card ${i + 1}`,
+          kind: 'Oberwelt Karte',
+          variant: 'Basis Karte',
+          puzzle: false,
+          pictureUrl: null,
+        })),
+        1
+      );
+      userManager.setList('u1', 'lego-minecraft-2', '1-12');
+      await execute(fakeInteraction('u1', 'set', '1-11'));
+      const ctx: { enabledShops: EnabledShops } = {
+        enabledShops: new Map([
+          ['lego-minecraft-2', ['sammel-ente']],
+          ['lego-minecraft-3', ['sammel-ente', 'collect-it']],
+        ]),
+      };
+      await handleStatusButton(button('u1', 'missing-status:lego-minecraft-2:2'), ctx);
+      const page = updates[0]!;
+      expect(page.content!.split('\n')[0]).toStartWith('Your missing cards (12) · page 2/2');
+      expect(page.content).toContain('#12 S2 card 12');
+      // Series 2 lists no collect-it: no column.
+      expect(page.content).not.toContain('collect-it');
+      expect(buttonIds(page)).toEqual([
+        'missing-status:lego-minecraft-2:1',
+        'missing-status:lego-minecraft-2:2',
+      ]);
+    });
+
+    test('a rejected update gets the status error reply and logs the quoted custom id', async () => {
+      const log = spyOn(logger, 'log').mockImplementation(() => logger);
+      try {
+        await execute(fakeInteraction('u1', 'set', '1-11'));
+        const click = button('u1', 'missing-status:lego-minecraft-3:2');
+        (click as unknown as { update: () => Promise<void> }).update = async () => {
+          throw new Error('Unknown interaction');
+        };
+        await handleStatusButton(click, CTX);
+        const embed = (lastReply().embeds![0] as { toJSON(): { description?: string } }).toJSON();
+        expect(embed.description).toBe('Could not load your stock status. Please try again later.');
+        expect(lastReply().flags).toBe(MessageFlags.Ephemeral);
+        expect(
+          log.mock.calls.some((c) =>
+            String(c[1]).includes('[MISSING BUTTON] "missing-status:lego-minecraft-3:2" failed')
+          )
+        ).toBe(true);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    test('a click whose read fails gets the status error reply and logs', async () => {
+      const read = spyOn(runManager, 'latestReadable').mockImplementation(() => {
+        throw new Error('db locked');
+      });
+      const log = spyOn(logger, 'log').mockImplementation(() => logger);
+      try {
+        await handleStatusButton(button('u1', 'missing-status:lego-minecraft-3:1'), CTX);
+        expect(updates).toEqual([]);
+        const embed = (lastReply().embeds![0] as { toJSON(): { description?: string } }).toJSON();
+        expect(embed.description).toBe('Could not load your stock status. Please try again later.');
+        expect(
+          log.mock.calls.some((c) => String(c[1]).includes('missing-status:lego-minecraft-3:1'))
+        ).toBe(true);
+      } finally {
+        read.mockRestore();
+        log.mockRestore();
+      }
+    });
   });
 });

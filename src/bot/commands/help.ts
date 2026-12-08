@@ -35,7 +35,8 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         },
         {
           name: '/missing status collection:<c>',
-          value: 'Your missing cards with what each shop last showed, and how fresh that is.',
+          value:
+            'Your missing cards with what each shop last showed, and how fresh that is; 10 per page.',
         },
         {
           name: '/stock collection:<c> [only:all|missing|in-stock]',

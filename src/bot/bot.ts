@@ -197,6 +197,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         // No store argument: the module-level store is the one /admin catalog remove fills.
         'catalog-remove': () => handleCatalogRemove(interaction, { adminId: config.botAdminId }),
         stock: () => stockCommand.handleStockButton(interaction, { enabledShops }),
+        'missing-status': () => missingCommand.handleStatusButton(interaction, { enabledShops }),
       });
     } else if (interaction.isModalSubmit() && isReportModal(interaction.customId)) {
       await handleReportModal(interaction, dmAdminListing);

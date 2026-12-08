@@ -35,11 +35,14 @@ or did not run), then a table with one row per missing card and one column per s
 - Markers (ASCII, so the columns stay aligned): `*` (⏱) older than the last check, `!` (⚠)
   picture unconfirmed, `+` bundle. A legend line under the table names only the markers that
   appear.
+- 10 cards per page: a longer list says `page x/y` in its title and pages with ◀ ▶ buttons, each
+  click re-reading the data. Columns are as wide on every page.
 - Every in-stock cell with a valid listing URL carries a reference `[1]`, `[2]`, … (numbered row
-  by row, left to right). An embed under the message links each reference to its listing:
-  `[1] [#140 Wither · blue-ocean · 0,80 €](url)`.
-- Whole rows are kept within Discord's 2000 characters, the rest counted as "… and N more
-  cards"; links over the 4096 characters of the embed are counted as "… and N more links".
+  by row, left to right, from `[1]` on each page). An embed under the message links each
+  reference of the page to its listing: `[1] [#140 Wither · blue-ocean · 0,80 €](url)`.
+- Links over the 4096 characters of the embed are counted as "… and N more links"; a page over
+  Discord's 2000 characters (not reached with 10 rows in practice) keeps whole rows and says how
+  many cards did not fit on it (they are on no other page; the bot logs a warning).
 
 ## Documentation
 

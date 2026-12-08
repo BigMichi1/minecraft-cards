@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import logger from '../utils/logger';
 import type { CardId } from '../cards/cardId';
 import type { RunSummary } from '../check/runner';
 import type { StoredListing } from '../database/listingManager';
@@ -11,6 +12,9 @@ import {
   EMBED_DESCRIPTION_LIMIT,
   linkList,
   needsLastSuccess,
+  PAGE_SIZE,
+  parseStatusCustomId,
+  statusCustomId,
   type StatusInput,
   type StatusReply,
 } from './missingStatus';
@@ -86,6 +90,7 @@ function input(over: Partial<StatusInput> = {}): StatusInput {
     listings: [],
     names: new Map([[cid('12'), 'Squid']]),
     now: T + 60_000,
+    page: 1,
     ...over,
   };
 }
@@ -642,20 +647,21 @@ describe('buildStatusReply', () => {
     expect(buildStatusReply(input({ cards: [] }))).toEqual({
       content: 'You have no missing cards on your list.',
       embeds: [],
+      components: [],
     });
   });
 
   test('a long table keeps whole rows within 2000, closes the block and counts the rest', () => {
     const cards = Array.from({ length: 228 }, (_, i) => cid(String(i + 1)));
     const listings = cards.map((c) => listing('blue-ocean', [c], { matchStatus: 'pending' }));
-    const reply = buildStatusReply(input({ cards, listings, names: new Map() }));
+    const reply = buildStatusReply(input({ cards, listings, names: new Map() }), 1000);
     expect(reply.content.length).toBeLessThanOrEqual(DISCORD_MESSAGE_LIMIT);
     const shown = tableLines(reply).length - 1;
     expect(shown).toBeGreaterThan(10);
     const lines = reply.content.split('\n');
     expect(lines.slice(-3)).toEqual([
       FENCE,
-      `… and ${228 - shown} more cards`,
+      `… and ${228 - shown} more cards did not fit on this page (Discord's 2000 characters)`,
       'Legend: `!` ⚠ picture unconfirmed',
     ]);
     // Only the shown rows are numbered and linked.
@@ -674,7 +680,8 @@ describe('buildStatusReply', () => {
             shops: { ...okRun.shops, 'blue-ocean': { listings: 0, error } },
           }),
           lastSuccess: { 'blue-ocean': T - 3_600_000 },
-        })
+        }),
+        1000
       );
     let count = 1;
     let gap = DISCORD_MESSAGE_LIMIT - make(count, '').content.length;
@@ -690,7 +697,9 @@ describe('buildStatusReply', () => {
     const over = make(count, 'x'.repeat(gap + 1));
     expect(over.content.length).toBeLessThanOrEqual(DISCORD_MESSAGE_LIMIT);
     expect(
-      over.content.endsWith(`${FENCE}\n… and ${count + 1 - tableLines(over).length} more cards`)
+      over.content.endsWith(
+        `${FENCE}\n… and ${count + 1 - tableLines(over).length} more cards did not fit on this page (Discord's 2000 characters)`
+      )
     ).toBe(true);
     expect(tableLines(over).length).toBeLessThan(count + 1);
   });
@@ -813,7 +822,7 @@ describe('buildStatusReply', () => {
     const listings = cards.map((c, i) =>
       listing('sammel-ente', [c], i === 227 ? { matchStatus: 'pending' } : {})
     );
-    const reply = buildStatusReply(input({ cards, listings, names: new Map() }));
+    const reply = buildStatusReply(input({ cards, listings, names: new Map() }), 1000);
     expect(reply.content).toContain('more cards');
     expect(reply.content).not.toContain('!');
     expect(legend(reply)).toBeUndefined();
@@ -897,7 +906,8 @@ describe('buildStatusReply', () => {
         latest: run(allRun),
         enabledShops: ALL,
         listings: cards.flatMap((c) => ALL.map((shop) => listing(shop, [c]))),
-      })
+      }),
+      1000
     );
     expect(reply.content.length).toBeLessThanOrEqual(DISCORD_MESSAGE_LIMIT);
     expect(tableLines(reply).join('\n')).toContain('0,55 € [100]');
@@ -924,7 +934,8 @@ describe('buildStatusReply', () => {
             listing(shop, [c], { ...euro(123_456), matchStatus: 'pending', lastSeenAt: T - 1 })
           )
         ),
-      })
+      }),
+      1000
     );
     expectAligned(reply);
     expect(row(reply, '#1')![0]).toBe('#1 Card numbe…');
@@ -948,7 +959,8 @@ describe('buildStatusReply', () => {
           ...cards.slice(0, 25).flatMap((c) => ALL.map((shop) => listing(shop, [c]))),
           listing('ebay', ids('26'), euro(1e20)),
         ],
-      })
+      }),
+      1000
     );
     expect(reply.content.length).toBeLessThanOrEqual(DISCORD_MESSAGE_LIMIT);
     expectAligned(reply);
@@ -959,6 +971,248 @@ describe('buildStatusReply', () => {
       '0,55 € [99]',
       '0,55 € [100]',
     ]);
+  });
+});
+
+interface ButtonJson {
+  custom_id: string;
+  label: string;
+  disabled?: boolean;
+}
+function buttons(reply: StatusReply): ButtonJson[] {
+  return reply.components.flatMap((r) => r.toJSON().components as unknown as ButtonJson[]);
+}
+
+describe('paging', () => {
+  const many = (count: number) => Array.from({ length: count }, (_, i) => cid(String(i + 1)));
+  const page = (count: number, pageNo?: number, over: Partial<StatusInput> = {}) => {
+    const cards = many(count);
+    return buildStatusReply(
+      input({
+        cards,
+        names: new Map(),
+        listings: cards.map((c) => listing('sammel-ente', [c])),
+        page: pageNo ?? 1,
+        ...over,
+      })
+    );
+  };
+  const title = (reply: StatusReply) => reply.content.split('\n')[0];
+
+  test('a page holds 10 cards', () => {
+    expect(PAGE_SIZE).toBe(10);
+  });
+
+  test('10 cards are one page: no page label, no buttons', () => {
+    const reply = page(10);
+    expect(tableLines(reply)).toHaveLength(11);
+    expect(title(reply)).toBe(`Your missing cards (10) · last check <t:${S}:R>`);
+    expect(reply.components).toEqual([]);
+    expect(reply.content).not.toContain('more cards');
+  });
+
+  test('11 cards: page 1 shows 10 rows, says page 1/2, ◀ disabled and ▶ opens page 2', () => {
+    const reply = page(11);
+    expect(tableLines(reply)).toHaveLength(11);
+    expect(row(reply, '#10')).toBeDefined();
+    expect(row(reply, '#11')).toBeUndefined();
+    expect(title(reply)).toBe(`Your missing cards (11) · page 1/2 · last check <t:${S}:R>`);
+    expect(reply.content).not.toContain('more cards');
+    expect(buttons(reply)).toEqual([
+      expect.objectContaining({
+        custom_id: 'missing-status:lego-minecraft-3:1',
+        label: '◀',
+        disabled: true,
+      }),
+      expect.objectContaining({
+        custom_id: 'missing-status:lego-minecraft-3:2',
+        label: '▶',
+        disabled: false,
+      }),
+    ]);
+  });
+
+  test('page 2 numbers its links from [1] and links only its own rows', () => {
+    const reply = page(11, 2);
+    expect(
+      tableLines(reply)
+        .slice(1)
+        .map((l) => l.split(' ')[0])
+    ).toEqual(['#11']);
+    expect(cells(reply, '#11')).toEqual(['0,55 € [1]', '–', 'n/a', 'n/a']);
+    expect(links(reply)).toHaveLength(1);
+    expect(links(reply)[0]).toStartWith('[1] [#11 · sammel-ente');
+    expect(title(reply)).toContain('· page 2/2 ·');
+    expect(buttons(reply)).toEqual([
+      expect.objectContaining({ custom_id: 'missing-status:lego-minecraft-3:1', disabled: false }),
+      expect.objectContaining({ custom_id: 'missing-status:lego-minecraft-3:2', disabled: true }),
+    ]);
+  });
+
+  test('a middle page enables both buttons', () => {
+    expect(buttons(page(25, 2))).toEqual([
+      expect.objectContaining({ custom_id: 'missing-status:lego-minecraft-3:1', disabled: false }),
+      expect.objectContaining({ custom_id: 'missing-status:lego-minecraft-3:3', disabled: false }),
+    ]);
+  });
+
+  test('a page past the end (the list shrank) shows the last page', () => {
+    const reply = page(11, 99);
+    expect(title(reply)).toContain('· page 2/2 ·');
+    expect(row(reply, '#11')).toBeDefined();
+  });
+
+  test('before the first check the title still names the page', () => {
+    const reply = page(11, 1, { latest: { summary: undefined, newerUnreadable: false } });
+    expect(title(reply)).toBe('Your missing cards (11) · page 1/2');
+  });
+
+  test('columns are as wide on every page: a wide cell on page 2 widens page 1', () => {
+    const cards = many(11);
+    const make = (pageNo: number) =>
+      buildStatusReply(
+        input({
+          cards,
+          names: new Map(),
+          listings: [
+            listing('sammel-ente', ids('1')),
+            listing('sammel-ente', ids('11'), euro(123_456_789)),
+          ],
+          page: pageNo,
+        })
+      );
+    expect(tableLines(make(1))[0]).toBe(tableLines(make(2))[0]);
+    const header = tableLines(make(1))[0]!;
+    const blueAt = header.indexOf('blue-ocean');
+    // The wide price on page 2 pushes blue-ocean right on both pages: every row's blue-ocean
+    // cell starts under its heading.
+    expect(blueAt).toBeGreaterThan(header.indexOf('sammel-ente') + 'sammel-ente'.length + 2);
+    for (const reply of [make(1), make(2)]) {
+      for (const line of tableLines(reply).slice(1)) {
+        expect(line.slice(blueAt - 2, blueAt)).toBe('  ');
+        expect(line[blueAt]).toBe('–');
+      }
+    }
+  });
+
+  test('the legend names only the markers of the page shown', () => {
+    const cards = many(11);
+    const listings = cards.map((c, i) =>
+      listing('sammel-ente', [c], i === 10 ? { matchStatus: 'pending' } : {})
+    );
+    const first = buildStatusReply(input({ cards, listings, names: new Map() }));
+    expect(legend(first)).toBeUndefined();
+    const second = buildStatusReply(input({ cards, listings, names: new Map(), page: 2 }));
+    expect(legend(second)).toBe('Legend: `!` ⚠ picture unconfirmed');
+  });
+
+  test('links restart at [1] on every page and run row by row over several rows', () => {
+    const cards = many(25);
+    const make = (pageNo: number) =>
+      buildStatusReply(
+        input({
+          cards,
+          names: new Map(),
+          listings: cards.flatMap((c) => [listing('sammel-ente', [c]), listing('blue-ocean', [c])]),
+          page: pageNo,
+        })
+      );
+    const second = make(2);
+    for (let i = 0; i < 10; i++) {
+      expect(cells(second, `#${11 + i}`)).toEqual([
+        `0,55 € [${2 * i + 1}]`,
+        `0,55 € [${2 * i + 2}]`,
+        'n/a',
+        'n/a',
+      ]);
+    }
+    expect(links(second)).toHaveLength(20);
+    expect(links(second)[0]).toStartWith('[1] [#11 · sammel-ente');
+    expect(links(second)[19]).toStartWith('[20] [#20 · blue-ocean');
+    const third = make(3);
+    expect(cells(third, '#21')).toEqual(['0,55 € [1]', '0,55 € [2]', 'n/a', 'n/a']);
+    expect(tableLines(third)).toHaveLength(6);
+  });
+
+  test('an exact multiple of the page size: 20 cards are two full pages', () => {
+    const reply = page(20, 2);
+    expect(tableLines(reply)).toHaveLength(11);
+    expect(title(reply)).toContain('· page 2/2 ·');
+    expect(buttons(reply)).toEqual([
+      expect.objectContaining({ custom_id: 'missing-status:lego-minecraft-3:1', disabled: false }),
+      expect.objectContaining({ custom_id: 'missing-status:lego-minecraft-3:2', disabled: true }),
+    ]);
+  });
+
+  test('a page below 1 shows page 1', () => {
+    expect(title(page(11, 0))).toContain('· page 1/2 ·');
+  });
+
+  test('a page or page size that is not a whole number is a wiring error', () => {
+    expect(() => page(11, 1.5)).toThrow(RangeError);
+    expect(() => page(11, Number.NaN)).toThrow(RangeError);
+    for (const size of [0, -1, 2.5, Number.NaN]) {
+      expect(() => buildStatusReply(input({ cards: many(3) }), size)).toThrow(RangeError);
+    }
+  });
+
+  test('the character cut on a later page counts within that page', () => {
+    const cards = many(228);
+    const listings = cards.map((c) => listing('blue-ocean', [c], { matchStatus: 'pending' }));
+    const warn = spyOn(logger, 'warn').mockImplementation(() => logger);
+    let reply: StatusReply;
+    try {
+      reply = buildStatusReply(input({ cards, listings, names: new Map(), page: 2 }), 100);
+      const shownRows = tableLines(reply).length - 1;
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
+        `[MISSING STATUS] page 2 of lego-minecraft-3 cut ${100 - shownRows} rows to fit 2000 characters`,
+      ]);
+      warn.mockClear();
+      // A page that fits logs nothing.
+      buildStatusReply(input({ cards, listings, names: new Map(), page: 2 }));
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(reply.content.length).toBeLessThanOrEqual(DISCORD_MESSAGE_LIMIT);
+    const rows = tableLines(reply).slice(1);
+    expect(rows[0]).toStartWith('#101 ');
+    const shown = rows.length;
+    expect(shown).toBeLessThan(100);
+    expect(reply.content).toContain(
+      `… and ${100 - shown} more cards did not fit on this page (Discord's 2000 characters)`
+    );
+    expect(links(reply)).toHaveLength(shown);
+    expect(links(reply)[0]).toStartWith('[1] [#101 ');
+  });
+
+  test('custom ids round-trip for every page 1-9999 boundary', () => {
+    for (const button of [
+      { collection: 'lego-minecraft-3' as const, page: 1 },
+      { collection: 'turbo-attax-2026' as const, page: 9999 },
+    ]) {
+      expect(parseStatusCustomId(statusCustomId(button))).toEqual(button);
+    }
+  });
+
+  test('a custom id this bot did not build is refused', () => {
+    for (const id of [
+      'missing-status:nope:1',
+      'missing-status:lego-minecraft-3:0',
+      'missing-status:lego-minecraft-3:01',
+      'missing-status:lego-minecraft-3:10000',
+      'missing-status:lego-minecraft-3:1:x',
+      'missing-status:lego-minecraft-3',
+      'stock:lego-minecraft-3:1:all',
+    ]) {
+      expect(parseStatusCustomId(id)).toBeNull();
+    }
+  });
+
+  test('a page no button can carry throws rather than build a dead button', () => {
+    for (const p of [0, 1.5, 10_000]) {
+      expect(() => statusCustomId({ collection: 'lego-minecraft-3', page: p })).toThrow(RangeError);
+    }
   });
 });
 

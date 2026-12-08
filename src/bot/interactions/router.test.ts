@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { buttonRoute, dispatchButton, isReportModal, type ButtonRoute } from './router';
+import { statusCustomId } from '../commands/missingStatus';
+import { stockCustomId } from '../commands/stockPage';
 
 describe('buttonRoute', () => {
   test.each<[string, ButtonRoute]>([
@@ -11,6 +13,7 @@ describe('buttonRoute', () => {
     ['catalog-keep:abc', 'catalog-remove'],
     ['stock:2:all', 'stock'],
     ['stock:anything', 'stock'],
+    ['missing-status:lego-minecraft-3:2', 'missing-status'],
     ['right:5', 'right'],
     ['admin-confirm:5:12', 'admin-confirm'],
     ['admin-dismiss:5', 'admin-dismiss'],
@@ -24,11 +27,24 @@ describe('buttonRoute', () => {
     'report-modal:1:other',
     'catalog:abc',
     'stocks:1:all',
+    'missing-statusx:1',
+    'missing:1',
     'rights:1',
     'admin-confirmx:1',
     '',
   ])('ignores %p', (customId) => {
     expect(buttonRoute(customId)).toBeNull();
+  });
+});
+
+describe('the paging buttons the commands build', () => {
+  test('route to their handlers', () => {
+    expect(buttonRoute(statusCustomId({ collection: 'turbo-attax-2026', page: 3 }))).toBe(
+      'missing-status'
+    );
+    expect(
+      buttonRoute(stockCustomId({ collection: 'turbo-attax-2026', page: 3, filter: 'all' }))
+    ).toBe('stock');
   });
 });
 
@@ -57,12 +73,14 @@ describe('dispatchButton', () => {
         'admin-dismiss': h('admin-dismiss'),
         catalog: h('catalog'),
         stock: h('stock'),
+        'missing-status': h('missing-status'),
       },
     };
   }
 
   test.each<[string, ButtonRoute]>([
     ['stock:2:all', 'stock'],
+    ['missing-status:lego-minecraft-3:2', 'missing-status'],
     ['report:12', 'report'],
     ['report-reason:12:wrong_number', 'report-reason'],
     ['catalog-save:abc', 'catalog'],

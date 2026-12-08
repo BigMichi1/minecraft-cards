@@ -118,7 +118,7 @@ export async function handleStockButton(
       page(interaction.user.id, parsed.collection, parsed.filter, parsed.page, ctx)
     );
   } catch (error) {
-    logError(`[STOCK BUTTON] ${interaction.customId} failed`, error);
+    logError(`[STOCK BUTTON] ${JSON.stringify(interaction.customId)} failed`, error);
     await replyWithError(interaction, 'Error', LOAD_ERROR);
   }
 }
